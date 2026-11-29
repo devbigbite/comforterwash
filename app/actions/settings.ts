@@ -497,6 +497,43 @@ export async function setDefaultFacilityId(facilityId: string | null): Promise<v
   revalidatePath("/admin/facilities")
 }
 
+// ── Zone pricing (e.g. the Lake Nona promo) ─────────────────────────────────
+// A per-location override: when the pickup ZIP is in `zips`, Wash & Fold uses
+// `washFoldCents` per lb and (optionally) no delivery/Fuel Provision fee. Stored as
+// JSON in settings key "zone_pricing_wash_fold". Absent/disabled = no override.
+export interface ZonePricing {
+  enabled: boolean
+  label: string
+  zips: string[]
+  washFoldCents: number
+  freeDelivery: boolean
+}
+
+export async function getZonePricing(): Promise<ZonePricing | null> {
+  const supabase = createAdminClient()
+  const locationId = await getLocationId()
+  const { data } = await supabase
+    .from("settings")
+    .select("value")
+    .eq("key", "zone_pricing_wash_fold")
+    .eq("location_id", locationId)
+    .maybeSingle()
+  if (!data?.value) return null
+  try {
+    const z = JSON.parse(data.value)
+    if (!z || z.enabled !== true || !Array.isArray(z.zips) || !(Number(z.washFoldCents) > 0)) return null
+    return {
+      enabled: true,
+      label: String(z.label ?? ""),
+      zips: z.zips.map((x: unknown) => String(x).trim().slice(0, 5)),
+      washFoldCents: Number(z.washFoldCents),
+      freeDelivery: z.freeDelivery !== false,
+    }
+  } catch {
+    return null
+  }
+}
+
 export async function getFreePickupDeliveryLineEnabled(): Promise<boolean> {
   const supabase = createAdminClient()
   const locationId = await getLocationId()

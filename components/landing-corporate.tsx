@@ -22,6 +22,8 @@ const OFFER_OVERLAYS = ["bg-[var(--brand-primary)]/60", "bg-[var(--brand-accent)
 // templates existed. See lib/location.ts's landing_page_template field and
 // components/landing-operator.tsx for the alternate personal/solo-operator
 // template; app/page.tsx picks between the two.
+const SHOW_PRICING_SECTION = false
+
 export function CorporateLanding({
   initialImages,
   initialPricing,
@@ -302,6 +304,9 @@ export function CorporateLanding({
       </section>
 
       {/* ── Pricing ────────────────────────────────────────────────────── */}
+      {/* Hidden on purpose (Nov 2026): prices differ by zone (e.g. Lake Nona promo),
+          so the homepage no longer shows a single public price. Flip to true to show it again. */}
+      {SHOW_PRICING_SECTION && (
       <section id="pricing" className="bg-white px-4 py-16">
         <div className="mx-auto max-w-3xl">
           <h2 className="text-3xl font-extrabold text-[var(--brand-primary)] uppercase tracking-wide text-center mb-2">{tr.pricing.heading}</h2>
@@ -409,6 +414,7 @@ export function CorporateLanding({
           })()}
         </div>
       </section>
+      )}
 
       {/* ── Monthly Plans CTA ──────────────────────────────────────────── */}
       {monthlyPlanEnabled === true && <section className="bg-[var(--brand-primary)] px-4 py-12">

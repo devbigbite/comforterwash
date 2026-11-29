@@ -15,7 +15,7 @@ import { PromoCodeField } from "@/components/promo-code-field"
 import { GiftCardField } from "@/components/gift-card-field"
 import { getExcludedDates } from "@/app/actions/holidays"
 import { getPricingConfig, type PricingConfig, getWashFoldBagConfig, type WashFoldBagConfig } from "@/app/actions/pricing"
-import { getMonthlyPlanEnabled, getRecurringEnabled, getRecurringOptinEnabled, getComforterPromo, getFreePickupDeliveryLineEnabled } from "@/app/actions/settings"
+import { getMonthlyPlanEnabled, getRecurringEnabled, getRecurringOptinEnabled, getComforterPromo, getFreePickupDeliveryLineEnabled, getZonePricing, type ZonePricing } from "@/app/actions/settings"
 import { getServiceOptions, type ServiceOption } from "@/app/actions/service-options"
 import { getCustomerPreferences, saveCustomerPreferences } from "@/app/actions/customer-preferences"
 import { effectivePrice, effectivePriceForOrder, isSaleActive, unitSuffix } from "@/lib/service-option-utils"
@@ -259,6 +259,7 @@ export function WashFoldForm({ initialPricing, topSlot, initialMonthlyPlanEnable
     MIN_POUNDS = initialPricing.washFoldMinLbs
   }
   const [freqPricing, setFreqPricing] = useState(buildFreqPricing())
+  const [zonePricing, setZonePricing] = useState<ZonePricing | null>(null)
   const [minLbs, setMinLbs] = useState(MIN_POUNDS)
   // Tenant-configurable subscription commitment (Admin > Pricing > Wash & Fold).
   // 0 means no minimum -- cancel anytime, nothing shown as a commitment.
@@ -435,6 +436,7 @@ export function WashFoldForm({ initialPricing, topSlot, initialMonthlyPlanEnable
     getDeliveryFeeSettings().then(s => setFeeConfig(s))
     getTipsEnabled().then(setTipsEnabled)
     getFreePickupDeliveryLineEnabled().then(setFreePickupDeliveryLineEnabled)
+    getZonePricing().then(setZonePricing)
     getPricingConfig().then(cfg => {
       FREQ_CENTS = { one_time: cfg.washFoldOneTimeCents, weekly: cfg.washFoldSubCents, biweekly: cfg.washFoldSubCents }
       MIN_POUNDS = cfg.washFoldMinLbs
@@ -485,7 +487,11 @@ export function WashFoldForm({ initialPricing, topSlot, initialMonthlyPlanEnable
   const qty = { pounds: formData.pounds, items: formData.numBags, loads: formData.numBags }
   const extrasCents         = (selectedDetergent ? effectivePriceForOrder(selectedDetergent, qty) : 0) + selectedExtrasList.reduce((s, e) => s + effectivePriceForOrder(e, qty), 0)
 
-  const pricePerLbCents = freqPricing[formData.frequency as keyof typeof freqPricing].cents
+  // Zone pricing (e.g. Lake Nona): a pickup ZIP on the zone list gets the zone's
+  // per-lb rate (never higher than the regular rate) and, if configured, no delivery fee.
+  const zoneMatch = !!zonePricing && zonePricing.zips.includes((formData.pickupZip || "").trim().slice(0, 5))
+  const regularPricePerLbCents = freqPricing[formData.frequency as keyof typeof freqPricing].cents
+  const pricePerLbCents = zoneMatch && zonePricing ? Math.min(regularPricePerLbCents, zonePricing.washFoldCents) : regularPricePerLbCents
   // Bag mode is a flat total for whatever sizes/quantities the customer
   // picked — no per-lb rate, no lb minimum (a bag is a bag).
   const baseCents       = isBagMode ? bagSubtotalCents : Math.max(formData.pounds * pricePerLbCents, minLbs * pricePerLbCents)
@@ -499,7 +505,7 @@ export function WashFoldForm({ initialPricing, topSlot, initialMonthlyPlanEnable
   const subtotalCents    = laundrySubtotalCents + comforterSubtotalCents
   const discountCents    = promo ? Math.min(promo.discountCents, subtotalCents) : 0
   const afterDiscountCents = subtotalCents - discountCents
-  const deliveryFeeCents = calcDeliveryFee(feeConfig, "wash_fold")
+  const deliveryFeeCents = zoneMatch && zonePricing?.freeDelivery ? 0 : calcDeliveryFee(feeConfig, "wash_fold")
   const sameDayFeeCents  = sameDay ? sameDayConfig.feeCents : 0
   const tipCents         = calcTip(tipOption, customTipCents, afterDiscountCents)
   const totalBeforeGiftCardCents = afterDiscountCents + deliveryFeeCents + sameDayFeeCents + tipCents
@@ -1901,6 +1907,11 @@ export function WashFoldForm({ initialPricing, topSlot, initialMonthlyPlanEnable
                 <div className="flex justify-between gap-4 text-purple-700">
                   <span className="shrink-0">🎁 Gift card ({giftCard.code})</span>
                   <span className="font-semibold">−${(giftCardDiscountCents / 100).toFixed(2)}</span>
+                </div>
+              )}
+              {zoneMatch && zonePricing && (
+                <div className="flex justify-between gap-4 text-green-700">
+                  <span className="shrink-0">📍 {zonePricing.label || "Local rate"}: ${(pricePerLbCents / 100).toFixed(2)}/lb{zonePricing.freeDelivery ? " · free pickup & delivery" : ""}</span>
                 </div>
               )}
               {deliveryFeeCents > 0 && (
