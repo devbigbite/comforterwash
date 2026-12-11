@@ -5,10 +5,10 @@ import { useRouter } from "next/navigation"
 import { PinGate, useWorkerSession, ClockWidget } from "@/components/pin-gate"
 import { RoleSwitcher } from "@/components/role-switcher"
 import { getPendingRunsForRole } from "@/app/actions/transport-runs"
-import { getDriverQueue, notifyRouteStart } from "@/app/actions/driver-queue"
+import { getDriverQueue, getDriverUpcoming, notifyRouteStart } from "@/app/actions/driver-queue"
 import { findBookingForDriverLookup } from "@/app/actions/operator-queue"
 import type { TransportRun } from "@/app/actions/transport-runs"
-import type { DriverOrder } from "@/app/actions/driver-queue"
+import type { DriverOrder, UpcomingStop } from "@/app/actions/driver-queue"
 
 type RouteOrder = DriverOrder
 
@@ -41,6 +41,7 @@ function DriverHomeInner() {
   const [pickups, setPickups]           = useState<RouteOrder[]>([])
   const [deliveries, setDeliveries]     = useState<RouteOrder[]>([])
   const [pendingRuns, setPendingRuns]   = useState<TransportRun[]>([])
+  const [upcoming, setUpcoming]         = useState<UpcomingStop[]>([])
   const [routeLoading, setRouteLoading] = useState(false)
   const [routeStarted, setRouteStarted] = useState(false)
   const [startingRoute, setStartingRoute] = useState(false)
@@ -53,10 +54,12 @@ function DriverHomeInner() {
     setRouteLoading(true)
     async function loadData() {
       try {
-        const [queue, runs] = await Promise.all([
+        const [queue, runs, future] = await Promise.all([
           getDriverQueue(workerId),
           getPendingRunsForRole("driver"),
+          getDriverUpcoming(workerId).catch(() => [] as UpcomingStop[]),
         ])
+        setUpcoming(future)
         setPickups(queue.pickups)
         setDeliveries(queue.deliveries)
         setPendingRuns(runs)
@@ -96,6 +99,16 @@ function DriverHomeInner() {
   const toWarehouseRuns = pendingRuns.filter(r => r.run_type === "to_warehouse")
   const totalTasks = pickups.length + deliveries.length + pendingRuns.length
 
+  // Group future stops by day for the "Upcoming" section.
+  const upcomingByDay: [string, UpcomingStop[]][] = []
+  for (const s of upcoming) {
+    const last = upcomingByDay[upcomingByDay.length - 1]
+    if (last && last[0] === s.stop_date) last[1].push(s)
+    else upcomingByDay.push([s.stop_date, [s]])
+  }
+  const dayLabel = (d: string) =>
+    new Date(d + "T12:00:00").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })
+
   return (
     <div className="min-h-screen bg-[#0D2240]">
 
@@ -128,7 +141,9 @@ function DriverHomeInner() {
           <div className="bg-white/5 rounded-2xl p-8 text-center mt-4">
             <p className="text-4xl mb-3">✅</p>
             <p className="text-white font-bold text-xl">No stops today</p>
-            <p className="text-white/40 text-base mt-1">Check back later or use the order lookup below.</p>
+            <p className="text-white/40 text-base mt-1">
+              {upcoming.length > 0 ? "Your upcoming stops are listed below." : "Check back later or use the order lookup below."}
+            </p>
           </div>
         )}
 
@@ -270,6 +285,52 @@ function DriverHomeInner() {
                     <span className="text-white/60 text-2xl">→</span>
                   </div>
                 </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ── UPCOMING (future days) ── */}
+        {!routeLoading && upcomingByDay.length > 0 && (
+          <div>
+            <div className="flex items-center gap-2 mb-2 px-1">
+              <span className="text-xl">📅</span>
+              <p className="text-white font-extrabold text-lg">Upcoming</p>
+              <span className="ml-auto bg-white/10 text-white/70 text-sm font-bold px-2 py-0.5 rounded-full">
+                {upcoming.length} stop{upcoming.length !== 1 ? "s" : ""}
+              </span>
+            </div>
+            <div className="space-y-4">
+              {upcomingByDay.map(([day, stops]) => (
+                <div key={day}>
+                  <p className="text-white/50 text-sm font-bold uppercase tracking-wide mb-2 px-1">{dayLabel(day)}</p>
+                  <div className="space-y-2">
+                    {stops.map(o => (
+                      <button key={`${o.id}-${o.leg}`} onClick={() => router.push(`/driver/order/${o.id}`)}
+                        className={`w-full rounded-2xl p-4 text-left active:scale-[0.98] transition-transform border ${o.leg === "pickup" ? "bg-blue-500/10 border-blue-500/20" : "bg-green-500/10 border-green-500/20"}`}>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex-1 min-w-0">
+                            <p className={`text-sm font-bold uppercase tracking-wide mb-1 ${o.leg === "pickup" ? "text-blue-300" : "text-green-300"}`}>
+                              {o.leg === "pickup" ? "Pick up" : "Deliver"}
+                            </p>
+                            <p className="text-white font-bold text-lg leading-tight">{o.customer_address}</p>
+                            <p className="text-white/60 text-base mt-1">{o.customer_name}</p>
+                            <p className="text-white/40 text-sm mt-0.5">
+                              {SERVICE_LABEL[o.service_type] ?? o.service_type}
+                              {o.num_bags > 0 && ` · ${o.num_bags} bag${o.num_bags !== 1 ? "s" : ""}`}
+                            </p>
+                          </div>
+                          <div className="shrink-0 flex flex-col items-end gap-2">
+                            <span className="text-white/30 font-mono text-sm">
+                              {o.short_code?.toUpperCase() ?? o.id.slice(0,5).toUpperCase()}
+                            </span>
+                            <span className="text-white/60 text-2xl">→</span>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           </div>

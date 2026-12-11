@@ -155,6 +155,52 @@ export async function getDriverQueue(driverId: string): Promise<{
   }
 }
 
+// Future-dated stops assigned to this driver — the driver station used to
+// show only today's (and overdue) stops, so a driver could not see what was
+// scheduled for tomorrow or later in the week. Read-only preview: it never
+// feeds "Start Route" (which only notifies today's pickups). A stop moves
+// into the normal today lists on its own once its date arrives.
+export interface UpcomingStop extends DriverOrder {
+  leg: "pickup" | "delivery"
+  stop_date: string
+}
+
+export async function getDriverUpcoming(driverId: string): Promise<UpcomingStop[]> {
+  if (!driverId) return []
+
+  const supabase = createAdminClient()
+  const locationId = await getLocationId()
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: await getLocationTimezone(locationId) }).format(new Date())
+  const isOwner = driverId === "owner"
+  const cols = "id, short_code, customer_name, customer_address, pickup_date, delivery_date, status, service_type, num_bags"
+
+  let pq = supabase
+    .from("bookings")
+    .select(cols)
+    .eq("location_id", locationId)
+    .gt("pickup_date", today)
+    .eq("status", "confirmed")
+    .order("pickup_date")
+  if (!isOwner) pq = pq.eq("assigned_driver_id", driverId)
+
+  let dq = supabase
+    .from("bookings")
+    .select(cols)
+    .eq("location_id", locationId)
+    .gt("delivery_date", today)
+    .not("status", "in", "(delivered,cancelled)")
+    .order("delivery_date")
+  if (!isOwner) dq = dq.eq("assigned_delivery_driver_id", driverId)
+
+  const [{ data: p }, { data: d }] = await Promise.all([pq, dq])
+  const stops: UpcomingStop[] = [
+    ...((p ?? []) as DriverOrder[]).map(o => ({ ...o, leg: "pickup" as const, stop_date: o.pickup_date })),
+    ...((d ?? []) as DriverOrder[]).map(o => ({ ...o, leg: "delivery" as const, stop_date: o.delivery_date })),
+  ]
+  stops.sort((a, b) => a.stop_date.localeCompare(b.stop_date) || (a.leg === b.leg ? 0 : a.leg === "pickup" ? -1 : 1))
+  return stops
+}
+
 // ── Manual stop order (dispatch board drag-and-drop) ──────────────────────
 // The reorder counterpart to the Shipday sequence columns, for tenants that
 // don't use Shipday's route optimizer (or for a dispatcher who just wants to
