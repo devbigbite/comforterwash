@@ -1,6 +1,5 @@
 import type React from "react"
 import type { Metadata } from "next"
-import { Inter } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import Script from "next/script"
 import { cookies } from "next/headers"
@@ -10,12 +9,6 @@ import { SiteFooter } from "@/components/site-footer"
 import type { Locale } from "@/lib/i18n"
 import { getBranding, getLocationId, WASHFOLD_DEMO_LOCATION_ID } from "@/lib/location"
 import "./globals.css"
-
-const inter = Inter({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800", "900"],
-  variable: "--font-inter",
-})
 
 // Per-tenant page title/description — falls back to the original WashFold
 // Orlando copy if a tenant hasn't set a tagline yet.
@@ -52,7 +45,6 @@ export default async function RootLayout({
   return (
     <html
       lang={initialLocale}
-      className={inter.variable}
       style={{ "--brand-primary": branding.primary_color, "--brand-accent": branding.accent_color } as React.CSSProperties}
     >
       <body className="font-sans antialiased">

@@ -150,6 +150,25 @@ async function confirmPickup(formData: FormData) {
   revalidatePath(`/driver/order/${bookingId}`)
 }
 
+async function resolveDriverFacilityId(
+  supabase: ReturnType<typeof createAdminClient>,
+  locationId: string,
+  assignedFacilityId: string | null,
+): Promise<string | null> {
+  if (assignedFacilityId) return assignedFacilityId
+
+  const preferredFacilityId = await getDefaultFacilityId(locationId)
+  if (preferredFacilityId) return preferredFacilityId
+
+  const { data: facilities } = await supabase
+    .from("facilities")
+    .select("id")
+    .eq("location_id", locationId)
+    .limit(2)
+
+  return facilities?.length === 1 ? facilities[0].id : null
+}
+
 // ── Batch: drop-off at WAREHOUSE or FACILITY + weight entry ──────────────────
 async function confirmDropoff(formData: FormData) {
   "use server"
@@ -182,14 +201,8 @@ async function confirmDropoff(formData: FormData) {
   // about, and downstream facility-cost billing needs assigned_facility_id
   // set as soon as possible rather than waiting on a separate admin step.
   let assignedFacilityId = bk?.assigned_facility_id ?? null
-  if (dropoffLocation === "facility" && !assignedFacilityId && bk?.location_id) {
-    const { data: facilities } = await supabase
-      .from("facilities")
-      .select("id")
-      .eq("location_id", bk.location_id)
-    const preferredFacilityId = await getDefaultFacilityId(bk.location_id)
-    if (preferredFacilityId) assignedFacilityId = preferredFacilityId
-    else if (facilities?.length === 1) assignedFacilityId = facilities[0].id
+  if (dropoffLocation === "facility" && bk?.location_id) {
+    assignedFacilityId = await resolveDriverFacilityId(supabase, bk.location_id, assignedFacilityId)
   }
 
   // Both money figures are computed here, by the same helper the admin and
@@ -375,12 +388,18 @@ export default async function DriverOrderPage({ params }: { params: Promise<{ id
   const { data: booking } = await supabase.from("bookings").select("*").eq("id", id).eq("location_id", locationId).single()
   if (!booking) notFound()
 
+  const facilityId = await resolveDriverFacilityId(supabase, locationId, booking.assigned_facility_id ?? null)
+  const { data: facility } = facilityId
+    ? await supabase.from("facilities")
+      .select("name, address, processing_mode")
+      .eq("location_id", locationId)
+      .eq("id", facilityId)
+      .maybeSingle()
+    : { data: null }
+
   // Partner-staffed facilities (e.g. Spin Cycle) don't use our app, so no finished-product photo exists or is expected.
-  let partnerFacility = false
-  if (booking.assigned_facility_id) {
-    const { data: fac } = await supabase.from("facilities").select("processing_mode").eq("id", booking.assigned_facility_id).maybeSingle()
-    partnerFacility = fac?.processing_mode === "partner_attendant"
-  }
+  const partnerFacility = !!booking.assigned_facility_id && facility?.processing_mode === "partner_attendant"
+  const facilityAddress = facility?.address?.trim() || null
 
   // Facility is the default drop-off for every tenant, home-based or not.
   // For a home operator, "their facility" is almost always just their own
@@ -677,7 +696,8 @@ export default async function DriverOrderPage({ params }: { params: Promise<{ id
           allDone={allDone}
           pickupDate={booking.pickup_date ?? null}
           deliveryDate={booking.delivery_date ?? null}
-          assignedFacilityName={(booking.assigned_facility as { name?: string } | null)?.name ?? null}
+          assignedFacilityName={facility?.name ?? null}
+          facilityAddress={facilityAddress}
           enrouteAlreadySent={enrouteAlreadySent}
           hasCustomerPickupPhoto={hasPhotoEvent("photo_customer_pickup")}
           existingCustomerPickupPhotoUrl={photoUrlFor("photo_customer_pickup")}
