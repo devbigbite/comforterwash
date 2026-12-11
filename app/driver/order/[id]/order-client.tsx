@@ -74,6 +74,7 @@ interface Props {
   pickupDate: string | null
   deliveryDate: string | null
   assignedFacilityName: string | null
+  facilityAddress: string | null
   enrouteAlreadySent: boolean
   // Whether each photo checkpoint already has a photo on file server-side —
   // see the comment at the query site in page.tsx for why this matters.
@@ -107,7 +108,7 @@ export default function DriverOrderClient({
   allAtWarehouse, allAtFacility,
   allReady, allReadyAtWarehouse,
   allOutForDel, allDone,
-  pickupDate, deliveryDate, assignedFacilityName,
+  pickupDate, deliveryDate, assignedFacilityName, facilityAddress,
   enrouteAlreadySent,
   hasCustomerPickupPhoto: initialHasCustomerPickupPhoto = false,
   existingCustomerPickupPhotoUrl = null,
@@ -267,6 +268,9 @@ export default function DriverOrderClient({
   const showPickup     = inPickupFlow   && !isDeliveryDay
   const showDelivery   = inDeliveryFlow && !isPickupDay
   const dropoffWord    = dropoffLocation === "facility" ? "facility" : "warehouse"
+  const facilityMapsUrl = facilityAddress
+    ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(facilityAddress)}`
+    : null
   const isPastPickup   = !!pickupDate && pickupDate < today
 
   // Banner
@@ -458,13 +462,26 @@ export default function DriverOrderClient({
                   <span className="text-xl shrink-0">{dropoffLocation === "facility" ? "🏭" : "🏪"}</span>
                   <div>
                     <p className={`text-sm font-bold uppercase tracking-wide ${dropoffLocation === "facility" ? "text-purple-800" : "text-amber-800"}`}>
-                      Drop-off: {dropoffLocation === "facility" ? "Laundry Facility" : "WashFold Warehouse"}
+                      Drop-off: {dropoffLocation === "facility" ? assignedFacilityName || "Laundry Facility" : "WashFold Warehouse"}
                     </p>
                     <p className={`text-sm mt-0.5 ${dropoffLocation === "facility" ? "text-purple-700" : "text-amber-700"}`}>
                       {dropoffLocation === "facility"
                         ? "Leave bags at the facility — processing starts here."
                         : "Leave bags here — a transport run will move them to the laundry facility."}
                     </p>
+                    {dropoffLocation === "facility" && facilityMapsUrl && (
+                      <div className="mt-2">
+                        <p className="text-sm text-purple-800">{facilityAddress}</p>
+                        <a
+                          href={facilityMapsUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mt-2 inline-flex min-h-11 items-center rounded-xl bg-purple-800 px-4 text-sm font-bold text-white hover:bg-purple-900"
+                        >
+                          Facility Maps →
+                        </a>
+                      </div>
+                    )}
                   </div>
                 </div>
 
