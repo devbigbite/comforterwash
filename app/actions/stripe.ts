@@ -10,6 +10,7 @@ import { getLocationId } from "@/lib/location"
 import { getConnectStatusForLocation, isCheckoutBlockedByConnectRequirement, directChargeAccountFor, acctOpts } from "@/lib/stripe-connect"
 import { recordCheckoutAttempt, markCheckoutAttemptSucceeded, claimCheckoutAttempt } from "./checkout-attempts"
 import { createGiftCardFromPurchase, redeemGiftCard } from "./gift-cards"
+import { getAccountCreditCents, redeemAccountCredit } from "./referrals"
 
 // LEGACY destination-charge routing. The consumer booking flow now uses
 // direct charges instead (see directChargeAccountFor in lib/stripe-connect.ts).
@@ -44,6 +45,17 @@ export async function startCheckoutSession(
   if (await isCheckoutBlockedByConnectRequirement(locationId)) {
     return {
       error: "This business hasn't finished setting up online payments yet. Please check back soon, or contact them directly to book.",
+    }
+  }
+
+  // Auto-applied account credit rides in the gift-card slot under the
+  // sentinel code ACCOUNT-CREDIT. Re-check it server-side so a tampered amount
+  // can never discount more than the customer's real unredeemed credit.
+  if (metadata?.giftCardCode === "ACCOUNT-CREDIT") {
+    const requested = parseInt(metadata.giftCardDiscountCents ?? "0") || 0
+    const available = await getAccountCreditCents(metadata.customerEmail)
+    if (requested > available) {
+      return { error: "Your account credit is no longer available. Please refresh the page and try again." }
     }
   }
 
@@ -125,7 +137,7 @@ export async function capturePayment(bookingId: string) {
   const supabase = createAdminClient()
   const { data: booking } = await supabase
     .from("bookings")
-    .select("stripe_payment_intent_id, customer_final_cents, pre_auth_cents, stripe_customer_id, stripe_payment_method_id, actual_weight_lbs, customer_email, location_id")
+    .select("stripe_payment_intent_id, customer_final_cents, pre_auth_cents, stripe_customer_id, stripe_payment_method_id, actual_weight_lbs, customer_email, location_id, account_credit_cents")
     .eq("id", bookingId)
     .single()
 
@@ -136,9 +148,15 @@ export async function capturePayment(bookingId: string) {
   const finalCents   = booking.customer_final_cents
   if (!finalCents) throw new Error("No final amount set — enter weight first")
 
-  const preAuth      = booking.pre_auth_cents ?? finalCents
-  const captureAmt   = Math.min(finalCents, preAuth)
-  const overageCents = Math.max(0, finalCents - preAuth)
+  // Account credit applied at checkout (see redeemAccountCredit) comes off what
+  // the customer owes. The pre-auth ceiling was already reduced by the same
+  // amount in the booking form, so only the final figure needs adjusting here.
+  const accountCredit = booking.account_credit_cents ?? 0
+  const dueCents     = accountCredit > 0 ? Math.max(50, finalCents - accountCredit) : finalCents
+
+  const preAuth      = booking.pre_auth_cents ?? dueCents
+  const captureAmt   = Math.min(dueCents, preAuth)
+  const overageCents = Math.max(0, dueCents - preAuth)
 
   // The PaymentIntent lives wherever the checkout session created it — on the
   // tenant's connected account for a direct charge, on the platform otherwise.
@@ -754,7 +772,14 @@ export async function handleSuccessfulPayment(sessionId: string, stripeAccountId
 
         // ── Redeem any gift card applied at checkout — only now that payment
         // has actually succeeded, never at quote time in the booking form. ──
-        if (meta.giftCardCode && meta.giftCardDiscountCents) {
+        if (meta.giftCardCode === "ACCOUNT-CREDIT" && meta.giftCardDiscountCents) {
+          redeemAccountCredit({
+            bookingId: booking.id,
+            email: meta.customerEmail ?? "",
+            amountCents: parseInt(meta.giftCardDiscountCents),
+            locationId: meta.locationId || (await getLocationId()),
+          }).catch(err => console.error("[stripe] redeemAccountCredit failed:", err))
+        } else if (meta.giftCardCode && meta.giftCardDiscountCents) {
           redeemGiftCard(meta.giftCardCode, parseInt(meta.giftCardDiscountCents), booking.id).catch(
             err => console.error("[stripe] redeemGiftCard failed:", err)
           )

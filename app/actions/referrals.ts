@@ -100,3 +100,106 @@ export async function getReferralCreditBalance(customerId: string): Promise<numb
     .filter(r => !r.expires_at || new Date(r.expires_at).getTime() > now)
     .reduce((s, r) => s + r.amount_cents, 0)
 }
+
+// ── Account credit applied at checkout ──────────────────────────────────────
+// Any unredeemed, unexpired row in referral_credits is spendable account credit
+// (referrer bonuses AND manual win-back credits). The booking forms call
+// getAccountCreditCents once the customer's email is known and show it as a
+// line in the cart; redeemAccountCredit consumes it only after payment succeeds.
+type CreditRow = { id: string; amount_cents: number; reason: string; expires_at: string | null; customer_id: string; location_id: string }
+
+async function loadCreditRows(locationId: string, email: string): Promise<CreditRow[]> {
+  const e = email.trim()
+  if (!e || !e.includes("@")) return []
+  const supabase = createAdminClient()
+  const { data: customer } = await supabase
+    .from("customers")
+    .select("id")
+    .eq("location_id", locationId)
+    .ilike("email", e.replace(/[%_]/g, "\\$&"))
+    .maybeSingle()
+  if (!customer) return []
+  const { data } = await supabase
+    .from("referral_credits")
+    .select("id, amount_cents, reason, expires_at, customer_id, location_id")
+    .eq("customer_id", customer.id)
+    .eq("location_id", locationId)
+    .eq("redeemed", false)
+    .order("created_at", { ascending: true })
+  const now = Date.now()
+  return ((data ?? []) as CreditRow[]).filter(r => !r.expires_at || new Date(r.expires_at).getTime() > now)
+}
+
+/** Spendable account credit (cents) for this email at the current location. */
+export async function getAccountCreditCents(email: string | null | undefined): Promise<number> {
+  try {
+    if (!email) return 0
+    const locationId = await getLocationId()
+    const rows = await loadCreditRows(locationId, email)
+    return rows.reduce((s, r) => s + r.amount_cents, 0)
+  } catch (err) {
+    console.error("[referrals] getAccountCreditCents failed:", err)
+    return 0
+  }
+}
+
+/**
+ * Consumes up to amountCents of the customer's credit (oldest first), marks the
+ * rows redeemed against the booking, and records the amount on the booking so
+ * the final capture (capturePayment) can subtract it. Splits a row when only
+ * part of it is needed so the remainder stays spendable.
+ */
+export async function redeemAccountCredit(params: {
+  bookingId: string
+  email: string
+  amountCents: number
+  locationId: string
+}): Promise<{ appliedCents: number }> {
+  const supabase = createAdminClient()
+  const rows = await loadCreditRows(params.locationId, params.email)
+  let remaining = params.amountCents
+  let applied = 0
+
+  for (const row of rows) {
+    if (remaining <= 0) break
+    if (row.amount_cents <= remaining) {
+      const { error } = await supabase
+        .from("referral_credits")
+        .update({ redeemed: true, redeemed_booking_id: params.bookingId })
+        .eq("id", row.id)
+        .eq("redeemed", false)
+      if (error) { console.error("[referrals] redeem row failed:", error.message); continue }
+      remaining -= row.amount_cents
+      applied += row.amount_cents
+    } else {
+      const { error } = await supabase
+        .from("referral_credits")
+        .update({ amount_cents: row.amount_cents - remaining })
+        .eq("id", row.id)
+        .eq("redeemed", false)
+      if (error) { console.error("[referrals] split row failed:", error.message); continue }
+      await supabase.from("referral_credits").insert({
+        location_id: row.location_id,
+        customer_id: row.customer_id,
+        amount_cents: remaining,
+        reason: row.reason,
+        expires_at: row.expires_at,
+        redeemed: true,
+        redeemed_booking_id: params.bookingId,
+      })
+      applied += remaining
+      remaining = 0
+    }
+  }
+
+  if (applied > 0) {
+    await supabase.from("bookings").update({ account_credit_cents: applied }).eq("id", params.bookingId)
+    await supabase.from("order_events").insert({
+      booking_id: params.bookingId,
+      event_type: "account_credit_applied",
+      notes: `Account credit applied at checkout: $${(applied / 100).toFixed(2)}`,
+      created_by: "system",
+    })
+  }
+  return { appliedCents: applied }
+}

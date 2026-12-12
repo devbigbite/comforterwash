@@ -15,6 +15,7 @@ import Checkout from "./checkout"
 import { Checkbox } from "@/components/ui/checkbox"
 import { PromoCodeField } from "@/components/promo-code-field"
 import { GiftCardField } from "@/components/gift-card-field"
+import { AccountCreditAutoApply } from "@/components/account-credit-auto-apply"
 import { getExcludedDates } from "@/app/actions/holidays"
 import { getPricingConfig, type PricingConfig, getWashOnlyBagConfig, type WashOnlyBagConfig } from "@/app/actions/pricing"
 import { getServiceOptions, type ServiceOption } from "@/app/actions/service-options"
@@ -988,6 +989,14 @@ export function WashOnlyForm({ initialPricing, topSlot, timezone }: { initialPri
               customerPhone={formData.phone}
             />
 
+            <AccountCreditAutoApply
+              email={formData.email}
+              subtotalCents={afterDiscountCents}
+              currentCode={giftCard?.code ?? null}
+              onApply={(code, dc) => setGiftCard({ code, discountCents: dc })}
+              onRemove={() => setGiftCard(null)}
+            />
+
             <GiftCardField
               subtotalCents={afterDiscountCents}
               onApply={(code, dc) => setGiftCard({ code, discountCents: dc })}
@@ -1052,7 +1061,7 @@ export function WashOnlyForm({ initialPricing, topSlot, timezone }: { initialPri
               )}
               {giftCard && giftCardDiscountCents > 0 && (
                 <div className="flex justify-between gap-4 text-purple-700">
-                  <span className="shrink-0">🎁 Gift card ({giftCard.code})</span>
+                  <span className="shrink-0">🎁 {giftCard.code === "ACCOUNT-CREDIT" ? "Account credit" : `Gift card (${giftCard.code})`}</span>
                   <span className="font-semibold">−${(giftCardDiscountCents / 100).toFixed(2)}</span>
                 </div>
               )}

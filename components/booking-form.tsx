@@ -16,6 +16,7 @@ import Checkout from "./checkout"
 import { Checkbox } from "@/components/ui/checkbox"
 import { PromoCodeField } from "./promo-code-field"
 import { GiftCardField } from "./gift-card-field"
+import { AccountCreditAutoApply } from "@/components/account-credit-auto-apply"
 import { useLang } from "@/components/lang-provider"
 import { getComforterPromo, getDeliveryFeeSettings, getTipsEnabled } from "@/app/actions/settings"
 import { getPricingConfig, type PricingConfig } from "@/app/actions/pricing"
@@ -1174,7 +1175,7 @@ export function BookingForm({ topSlot, timezone, initialPricing }: { topSlot?: R
               )}
               {giftCard && giftCardDiscountCents > 0 && (
                 <div className="flex justify-between gap-4 text-purple-700">
-                  <span>🎁 Gift card ({giftCard.code})</span>
+                  <span>🎁 {giftCard.code === "ACCOUNT-CREDIT" ? "Account credit" : `Gift card (${giftCard.code})`}</span>
                   <span className="font-semibold">−${(giftCardDiscountCents / 100).toFixed(2)}</span>
                 </div>
               )}
@@ -1191,6 +1192,14 @@ export function BookingForm({ topSlot, timezone, initialPricing }: { topSlot?: R
               onRemove={() => setPromo(null)}
               customerEmail={formData.email}
               customerPhone={formData.phone}
+            />
+
+            <AccountCreditAutoApply
+              email={formData.email}
+              subtotalCents={afterDiscountCents}
+              currentCode={giftCard?.code ?? null}
+              onApply={(code, dc) => setGiftCard({ code, discountCents: dc })}
+              onRemove={() => setGiftCard(null)}
             />
 
             <GiftCardField
