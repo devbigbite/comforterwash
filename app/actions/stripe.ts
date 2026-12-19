@@ -219,23 +219,55 @@ export async function capturePayment(bookingId: string) {
         ? originalPI.payment_method
         : (originalPI.payment_method as { id: string } | null)?.id ?? null
 
-      // If we still have no customer, create one and attach the card now
-      if (pmId && !customerId) {
-        const { data: bkMeta } = await supabase
-          .from("bookings")
-          .select("customer_name, customer_email")
-          .eq("id", bookingId)
-          .single()
-        const cust = await stripe.customers.create({
-          name:           bkMeta?.customer_name ?? undefined,
-          email:          bkMeta?.customer_email ?? undefined,
-          payment_method: pmId,
-        }, opts)
-        customerId = cust.id
+      // Checkout (setup_future_usage: off_session) already attached this card to a
+      // Stripe Customer. Reuse that customer: creating a new one with the same card
+      // fails with "payment method has already been attached to a customer", which
+      // used to abort the overage charge before anything was recorded (order 144280).
+      const piCustomer = typeof originalPI.customer === "string"
+        ? originalPI.customer
+        : (originalPI.customer as { id: string } | null)?.id ?? null
+      const pmObj = typeof originalPI.payment_method === "object"
+        ? (originalPI.payment_method as { customer?: string | { id: string } | null } | null)
+        : null
+      const pmCustomer = pmObj?.customer
+        ? (typeof pmObj.customer === "string" ? pmObj.customer : pmObj.customer.id)
+        : null
+      if (!customerId) customerId = piCustomer ?? pmCustomer
+      if (pmId && customerId) {
         await supabase.from("bookings").update({
           stripe_customer_id:       customerId,
           stripe_payment_method_id: pmId,
         }).eq("id", bookingId)
+      }
+
+      // Only if the card truly has no customer yet: create one and attach it now
+      if (pmId && !customerId) {
+        try {
+          const { data: bkMeta } = await supabase
+            .from("bookings")
+            .select("customer_name, customer_email")
+            .eq("id", bookingId)
+            .single()
+          const cust = await stripe.customers.create({
+            name:           bkMeta?.customer_name ?? undefined,
+            email:          bkMeta?.customer_email ?? undefined,
+            payment_method: pmId,
+          }, opts)
+          customerId = cust.id
+          await supabase.from("bookings").update({
+            stripe_customer_id:       customerId,
+            stripe_payment_method_id: pmId,
+          }).eq("id", bookingId)
+        } catch (err) {
+          // Record the failure on the booking so an unpaid overage is visible,
+          // instead of silently losing it.
+          console.error("[stripe] Could not set up customer for overage charge:", err)
+          await supabase.from("bookings").update({
+            overage_cents:  overageCents,
+            overage_status: "failed",
+          }).eq("id", bookingId)
+          return { captured: captureAmt, overageCents }
+        }
       }
     }
 
@@ -773,12 +805,20 @@ export async function handleSuccessfulPayment(sessionId: string, stripeAccountId
         // ── Redeem any gift card applied at checkout — only now that payment
         // has actually succeeded, never at quote time in the booking form. ──
         if (meta.giftCardCode === "ACCOUNT-CREDIT" && meta.giftCardDiscountCents) {
-          redeemAccountCredit({
-            bookingId: booking.id,
-            email: meta.customerEmail ?? "",
-            amountCents: parseInt(meta.giftCardDiscountCents),
-            locationId: meta.locationId || (await getLocationId()),
-          }).catch(err => console.error("[stripe] redeemAccountCredit failed:", err))
+          // Awaited on purpose: on serverless the instance can freeze as soon as this
+          // function returns, and a fire-and-forget call stopped after marking the
+          // credit redeemed but before recording it on the booking, so the final
+          // capture charged the customer the full price.
+          try {
+            await redeemAccountCredit({
+              bookingId: booking.id,
+              email: meta.customerEmail ?? "",
+              amountCents: parseInt(meta.giftCardDiscountCents),
+              locationId: meta.locationId || (await getLocationId()),
+            })
+          } catch (err) {
+            console.error("[stripe] redeemAccountCredit failed:", err)
+          }
         } else if (meta.giftCardCode && meta.giftCardDiscountCents) {
           redeemGiftCard(meta.giftCardCode, parseInt(meta.giftCardDiscountCents), booking.id).catch(
             err => console.error("[stripe] redeemGiftCard failed:", err)
